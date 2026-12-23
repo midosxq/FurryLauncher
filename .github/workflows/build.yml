@@ -1,0 +1,848 @@
+name: Build FurryLauncher
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate Project Files
+        run: |
+          mkdir -p app/src/main/java/com/midosxq/furrylauncher/core
+          mkdir -p app/src/main/java/com/midosxq/furrylauncher/ui
+          mkdir -p app/src/main/assets
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "FurryLauncher"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.midosxq.furrylauncher"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.midosxq.furrylauncher"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "0.1.0-beta"
+                  ndk {
+                      abiFilters += "arm64-v8a"
+                  }
+              }
+              buildFeatures { compose = true }
+              composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              packaging {
+                  resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+              }
+          }
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.activity:activity-compose:1.9.0")
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+              implementation("androidx.core:core-ktx:1.13.1")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <application
+                  android:label="FurryLauncher"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+                  android:allowBackup="true"
+                  android:supportsRtl="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|density">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/midosxq/furrylauncher/core/SystemHelpers.kt
+          package com.midosxq.furrylauncher.core
+
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.drawable.Drawable
+          import java.io.File
+          import java.util.concurrent.TimeUnit
+
+          data class AppEntry(
+              val label: String,
+              val packageName: String,
+              val activityName: String,
+              val icon: Bitmap?
+          )
+
+          object FreeformLauncher {
+              const val ANDROID_MANAGER_PKG = "com.midosxq.androidmgr"
+              private const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
+
+              fun runRoot(cmd: String): Pair<Int, String> {
+                  return try {
+                      val proc = ProcessBuilder("su", "-c", cmd)
+                          .redirectErrorStream(true)
+                          .start()
+                      val out = proc.inputStream.bufferedReader().readText().trim()
+                      val finished = proc.waitFor(5, TimeUnit.SECONDS)
+                      if (!finished) { proc.destroyForcibly(); -1 to "timeout" }
+                      else proc.exitValue() to out
+                  } catch (e: Exception) {
+                      -1 to (e.message ?: "error")
+                  }
+              }
+
+              fun hasRoot(): Boolean = runRoot("id").first == 0
+
+              fun hasShizukuInstalled(ctx: Context): Boolean = try {
+                  ctx.packageManager.getPackageInfo(SHIZUKU_PKG, 0); true
+              } catch (_: Exception) { false }
+
+              fun enableFreeformFlags(): Boolean {
+                  val (c1, _) = runRoot("settings put global enable_freeform_support 1")
+                  val (c2, _) = runRoot("settings put global force_resizable_activities 1")
+                  return c1 == 0 && c2 == 0
+              }
+
+              fun launchApp(ctx: Context, pkg: String, activity: String?, freeform: Boolean): String {
+                  if (freeform && hasRoot() && !activity.isNullOrBlank()) {
+                      val (code, out) = runRoot("am start --windowingMode 5 -n $pkg/$activity")
+                      if (code == 0) return "Freeform launched: $pkg"
+                      if (out.isNotBlank()) return "Fallback normal ($out)"
+                  }
+                  val intent = ctx.packageManager.getLaunchIntentForPackage(pkg)
+                  return if (intent != null) {
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      ctx.startActivity(intent)
+                      "Launched: $pkg"
+                  } else {
+                      "App not found: $pkg"
+                  }
+              }
+
+              fun isInstalled(ctx: Context, pkg: String): Boolean = try {
+                  ctx.packageManager.getPackageInfo(pkg, 0); true
+              } catch (_: Exception) { false }
+
+              fun installBundledAndroidManager(ctx: Context): String {
+                  return try {
+                      val names = ctx.assets.list("") ?: emptyArray()
+                      if (!names.contains("AndroidManager.apk")) {
+                          return "AndroidManager.apk not bundled in assets/"
+                      }
+                      val outFile = File(ctx.cacheDir, "AndroidManager.apk")
+                      ctx.assets.open("AndroidManager.apk").use { input ->
+                          outFile.outputStream().use { input.copyTo(it) }
+                      }
+                      if (hasRoot()) {
+                          val (c, out) = runRoot("pm install -r '${outFile.absolutePath}'")
+                          if (c == 0) "AndroidManager installed via root."
+                          else "Root install failed: $out"
+                      } else {
+                          "Root required for silent install (copied to cache)."
+                      }
+                  } catch (e: Exception) {
+                      "Install error: ${e.message}"
+                  }
+              }
+
+              fun openTaskManager(ctx: Context, freeform: Boolean): String {
+                  return if (isInstalled(ctx, ANDROID_MANAGER_PKG)) {
+                      val launch = ctx.packageManager.getLaunchIntentForPackage(ANDROID_MANAGER_PKG)
+                      val cls = launch?.component?.className
+                      launchApp(ctx, ANDROID_MANAGER_PKG, cls, freeform)
+                  } else {
+                      installBundledAndroidManager(ctx)
+                  }
+              }
+
+              fun loadInstalledApps(ctx: Context): List<AppEntry> {
+                  val pm = ctx.packageManager
+                  val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  return pm.queryIntentActivities(main, PackageManager.MATCH_ALL)
+                      .filter { it.activityInfo.packageName != ctx.packageName }
+                      .map {
+                          AppEntry(
+                              label = it.loadLabel(pm).toString(),
+                              packageName = it.activityInfo.packageName,
+                              activityName = it.activityInfo.name,
+                              icon = drawableToBitmap(it.loadIcon(pm))
+                          )
+                      }
+                      .sortedBy { it.label.lowercase() }
+              }
+
+              private fun drawableToBitmap(d: Drawable): Bitmap? = try {
+                  val w = 72
+                  val h = 72
+                  val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  val canvas = Canvas(bmp)
+                  d.setBounds(0, 0, w, h)
+                  d.draw(canvas)
+                  bmp
+              } catch (_: Exception) { null }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/midosxq/furrylauncher/MainActivity.kt
+          package com.midosxq.furrylauncher
+
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.os.BatteryManager
+          import android.os.Bundle
+          import android.os.Environment
+          import android.view.KeyEvent
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.Image
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.gestures.detectDragGestures
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.items
+          import androidx.compose.foundation.text.BasicTextField
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.Icon
+          import androidx.compose.material3.Slider
+          import androidx.compose.material3.Switch
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.SolidColor
+          import androidx.compose.ui.graphics.asImageBitmap
+          import androidx.compose.ui.graphics.vector.ImageVector
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.style.TextAlign
+          import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.unit.IntOffset
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import com.midosxq.furrylauncher.core.AppEntry
+          import com.midosxq.furrylauncher.core.FreeformLauncher
+          import kotlinx.coroutines.delay
+          import java.io.File
+          import java.text.SimpleDateFormat
+          import java.util.*
+          import kotlin.math.roundToInt
+
+          enum class WinType(val title: String, val icon: ImageVector) {
+              EXPLORER("File Explorer", Icons.Default.Folder),
+              NOTEPAD("Notepad", Icons.Default.Description),
+              SETTINGS("Settings", Icons.Default.Settings)
+          }
+
+          data class WinState(
+              val type: WinType,
+              val x: Float = 120f,
+              val y: Float = 40f,
+              val w: Float = 560f,
+              val h: Float = 320f,
+              val minimized: Boolean = false,
+              val maximized: Boolean = false,
+              val z: Int = 1
+          )
+
+          class MainActivity : ComponentActivity() {
+              private var onWinKey: (() -> Unit)? = null
+              private var onTaskMgrKey: (() -> Unit)? = null
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContent {
+                      FurryDesktopApp(
+                          registerWinKey = { onWinKey = it },
+                          registerTaskMgrKey = { onTaskMgrKey = it }
+                      )
+                  }
+              }
+
+              override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+                  if (keyCode == KeyEvent.KEYCODE_META_LEFT || keyCode == KeyEvent.KEYCODE_META_RIGHT) {
+                      onWinKey?.invoke(); return true
+                  }
+                  if (keyCode == KeyEvent.KEYCODE_ESCAPE && event?.isCtrlPressed == true && event.isShiftPressed) {
+                      onTaskMgrKey?.invoke(); return true
+                  }
+                  return super.onKeyDown(keyCode, event)
+              }
+          }
+
+          @Composable
+          fun FurryDesktopApp(
+              registerWinKey: (() -> Unit) -> Unit,
+              registerTaskMgrKey: (() -> Unit) -> Unit
+          ) {
+              val ctx = LocalContext.current
+              val winBlue = Color(0xFF0078D4)
+              val taskbarBg = Color(0xE6141414)
+              val panelBg = Color(0xEE1F1F1F)
+              val borderCol = Color(0xFF3A3A3A)
+
+              var apps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
+              var freeformEnabled by remember { mutableStateOf(true) }
+              var startOpen by remember { mutableStateOf(false) }
+              var actionOpen by remember { mutableStateOf(false) }
+              var searchText by remember { mutableStateOf("") }
+              var statusMsg by remember { mutableStateOf("") }
+              var uiScale by remember { mutableFloatStateOf(1f) }
+              var wallpaperIdx by remember { mutableIntStateOf(0) }
+              var windows by remember { mutableStateOf<List<WinState>>(emptyList()) }
+              var zCounter by remember { mutableIntStateOf(1) }
+              var noteText by remember { mutableStateOf("Welcome to FurryLauncher (Win10 Beta)\n") }
+              var currentDir by remember { mutableStateOf(Environment.getExternalStorageDirectory()) }
+
+              var timeText by remember { mutableStateOf("") }
+              var dateText by remember { mutableStateOf("") }
+              var batteryPct by remember { mutableIntStateOf(100) }
+
+              val hasRoot = remember { FreeformLauncher.hasRoot() }
+              val hasShizuku = remember { FreeformLauncher.hasShizukuInstalled(ctx) }
+
+              LaunchedEffect(Unit) {
+                  apps = FreeformLauncher.loadInstalledApps(ctx)
+              }
+
+              LaunchedEffect(Unit) {
+                  while (true) {
+                      val now = Date()
+                      timeText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
+                      dateText = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(now)
+                      val b = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                      val lvl = b?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                      val sc = b?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+                      if (lvl >= 0 && sc > 0) batteryPct = (lvl * 100) / sc
+                      delay(15000)
+                  }
+              }
+
+              fun openWin(type: WinType) {
+                  zCounter += 1
+                  val existing = windows.find { it.type == type }
+                  windows = if (existing != null) {
+                      windows.map {
+                          if (it.type == type) it.copy(minimized = false, z = zCounter) else it
+                      }
+                  } else {
+                      val offset = (windows.size * 28f)
+                      windows + WinState(type = type, x = 110f + offset, y = 26f + offset, z = zCounter)
+                  }
+                  startOpen = false
+                  actionOpen = false
+              }
+
+              LaunchedEffect(Unit) {
+                  registerWinKey { startOpen = !startOpen; actionOpen = false }
+                  registerTaskMgrKey {
+                      statusMsg = FreeformLauncher.openTaskManager(ctx, freeformEnabled)
+                  }
+              }
+
+              val wallpapers = listOf(
+                  listOf(Color(0xFF0B2E59), Color(0xFF0F4C81), Color(0xFF051324)),
+                  listOf(Color(0xFF1A1A2E), Color(0xFF16213E), Color(0xFF0F3460)),
+                  listOf(Color(0xFF121212), Color(0xFF1E1E1E), Color(0xFF0D0D0D))
+              )
+
+              Box(
+                  modifier = Modifier
+                      .fillMaxSize()
+                      .background(Brush.linearGradient(wallpapers[wallpaperIdx % wallpapers.size]))
+                      .clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) {
+                          startOpen = false; actionOpen = false
+                      }
+              ) {
+                  // Desktop icons column
+                  Column(
+                      modifier = Modifier.padding(10.dp),
+                      verticalArrangement = Arrangement.spacedBy(10.dp)
+                  ) {
+                      DesktopIcon("This PC", Icons.Default.Computer, uiScale) { openWin(WinType.EXPLORER) }
+                      DesktopIcon("Notepad", Icons.Default.Description, uiScale) { openWin(WinType.NOTEPAD) }
+                      DesktopIcon("Task Manager", Icons.Default.Memory, uiScale) {
+                          statusMsg = FreeformLauncher.openTaskManager(ctx, freeformEnabled)
+                      }
+                      DesktopIcon("Settings", Icons.Default.Settings, uiScale) { openWin(WinType.SETTINGS) }
+                  }
+
+                  // Internal floating windows
+                  windows.filter { !it.minimized }.sortedBy { it.z }.forEach { w ->
+                      WinFrame(
+                          state = w,
+                          accent = winBlue,
+                          borderCol = borderCol,
+                          onFocus = {
+                              zCounter += 1
+                              windows = windows.map { if (it.type == w.type) it.copy(z = zCounter) else it }
+                          },
+                          onMove = { dx, dy ->
+                              windows = windows.map {
+                                  if (it.type == w.type && !it.maximized) it.copy(x = (it.x + dx).coerceAtLeast(0f), y = (it.y + dy).coerceAtLeast(0f)) else it
+                              }
+                          },
+                          onMinimize = {
+                              windows = windows.map { if (it.type == w.type) it.copy(minimized = true) else it }
+                          },
+                          onToggleMax = {
+                              windows = windows.map { if (it.type == w.type) it.copy(maximized = !it.maximized) else it }
+                          },
+                          onClose = {
+                              windows = windows.filterNot { it.type == w.type }
+                          }
+                      ) {
+                          when (w.type) {
+                              WinType.EXPLORER -> FileExplorerContent(currentDir) { currentDir = it }
+                              WinType.NOTEPAD -> {
+                                  BasicTextField(
+                                      value = noteText,
+                                      onValueChange = { noteText = it },
+                                      textStyle = TextStyle(color = Color.White, fontSize = (13f * uiScale).sp),
+                                      cursorBrush = SolidColor(Color.White),
+                                      modifier = Modifier.fillMaxSize().background(Color(0xFF1A1A1A)).padding(10.dp)
+                                  )
+                              }
+                              WinType.SETTINGS -> {
+                                  Column(
+                                      modifier = Modifier.fillMaxSize().background(Color(0xFF1C1C1C)).padding(14.dp),
+                                      verticalArrangement = Arrangement.spacedBy(10.dp)
+                                  ) {
+                                      Text("FurryLauncher Settings (Win10 Beta)", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                      Text("Root: ${if (hasRoot) "Detected" else "Not detected"} | Shizuku: ${if (hasShizuku) "Installed" else "Missing"}", color = Color(0xFFBBBBBB), fontSize = 12.sp)
+                                      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                          Text("Freeform launch mode", color = Color.White, fontSize = 13.sp)
+                                          Switch(checked = freeformEnabled, onCheckedChange = { freeformEnabled = it })
+                                      }
+                                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                          WinButton("Enable Freeform Flags") {
+                                              statusMsg = if (FreeformLauncher.enableFreeformFlags()) "Freeform flags enabled." else "Need Root to set flags."
+                                          }
+                                          WinButton("Next Wallpaper") { wallpaperIdx = (wallpaperIdx + 1) % wallpapers.size }
+                                          WinButton("Install AndroidManager") {
+                                              statusMsg = FreeformLauncher.installBundledAndroidManager(ctx)
+                                          }
+                                      }
+                                      Text("UI Scale: ${"%.2f".format(uiScale)}x", color = Color.White, fontSize = 12.sp)
+                                      Slider(value = uiScale, onValueChange = { uiScale = it }, valueRange = 0.85f..1.25f)
+                                      if (statusMsg.isNotBlank()) Text(statusMsg, color = Color(0xFF64B5F6), fontSize = 11.sp)
+                                      Text("Min Req: Android 10 (64-bit arm64-v8a), 4GB RAM, 5GB free, Root/Shizuku.", color = Color(0xFF888888), fontSize = 11.sp)
+                                  }
+                              }
+                          }
+                      }
+                  }
+
+                  // Start Menu (Win10 style: rail + A-Z list + tiles)
+                  if (startOpen) {
+                      Row(
+                          modifier = Modifier
+                              .align(Alignment.BottomStart)
+                              .padding(bottom = 42.dp)
+                              .width(560.dp)
+                              .height(360.dp)
+                              .background(panelBg)
+                              .border(1.dp, borderCol)
+                      ) {
+                          Column(
+                              modifier = Modifier.width(44.dp).fillMaxHeight().background(Color(0xFF161616)).padding(vertical = 8.dp),
+                              verticalArrangement = Arrangement.Bottom,
+                              horizontalAlignment = Alignment.CenterHorizontally
+                          ) {
+                              Icon(Icons.Default.Settings, "Settings", tint = Color.White, modifier = Modifier.padding(10.dp).clickable { openWin(WinType.SETTINGS) })
+                              Icon(Icons.Default.Memory, "TaskMgr", tint = Color.White, modifier = Modifier.padding(10.dp).clickable {
+                                  statusMsg = FreeformLauncher.openTaskManager(ctx, freeformEnabled); startOpen = false
+                              })
+                              Icon(Icons.Default.PowerSettingsNew, "Close", tint = Color.White, modifier = Modifier.padding(10.dp).clickable { startOpen = false })
+                          }
+                          val filtered = apps.filter { searchText.isBlank() || it.label.contains(searchText, ignoreCase = true) }
+                          LazyColumn(modifier = Modifier.width(230.dp).fillMaxHeight().padding(8.dp)) {
+                              items(filtered) { app ->
+                                  Row(
+                                      modifier = Modifier.fillMaxWidth().clickable {
+                                          statusMsg = FreeformLauncher.launchApp(ctx, app.packageName, app.activityName, freeformEnabled)
+                                          startOpen = false
+                                      }.padding(vertical = 6.dp, horizontal = 6.dp),
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                  ) {
+                                      if (app.icon != null) Image(app.icon.asImageBitmap(), null, modifier = Modifier.size(22.dp))
+                                      Text(app.label, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                  }
+                              }
+                          }
+                          Column(modifier = Modifier.weight(1f).fillMaxHeight().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                              Text("Pinned", color = Color(0xFFCCCCCC), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  TileBox("Explorer", Icons.Default.Folder, winBlue) { openWin(WinType.EXPLORER) }
+                                  TileBox("Notepad", Icons.Default.Description, Color(0xFF2B579A)) { openWin(WinType.NOTEPAD) }
+                              }
+                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  TileBox("Task Mgr", Icons.Default.Memory, Color(0xFF107C10)) {
+                                      statusMsg = FreeformLauncher.openTaskManager(ctx, freeformEnabled); startOpen = false
+                                  }
+                                  TileBox("Settings", Icons.Default.Settings, Color(0xFF4A4A4A)) { openWin(WinType.SETTINGS) }
+                              }
+                          }
+                      }
+                  }
+
+                  // Action Center
+                  if (actionOpen) {
+                      Column(
+                          modifier = Modifier
+                              .align(Alignment.BottomEnd)
+                              .padding(bottom = 42.dp)
+                              .width(280.dp)
+                              .fillMaxHeight(0.75f)
+                              .background(panelBg)
+                              .border(1.dp, borderCol)
+                              .padding(12.dp),
+                          verticalArrangement = Arrangement.spacedBy(10.dp)
+                      ) {
+                          Text("Action Center", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                          Text(if (statusMsg.isBlank()) "No new notifications." else statusMsg, color = Color(0xFFBBBBBB), fontSize = 12.sp)
+                          Spacer(Modifier.weight(1f))
+                          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                              WinButton(if (freeformEnabled) "Freeform: ON" else "Freeform: OFF") { freeformEnabled = !freeformEnabled }
+                              WinButton("Show Desktop") {
+                                  windows = windows.map { it.copy(minimized = true) }; actionOpen = false
+                              }
+                          }
+                          Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                              WinButton("Task Manager") { statusMsg = FreeformLauncher.openTaskManager(ctx, freeformEnabled); actionOpen = false }
+                              WinButton("Settings") { openWin(WinType.SETTINGS) }
+                          }
+                      }
+                  }
+
+                  // Win10 Taskbar (left-aligned)
+                  Row(
+                      modifier = Modifier
+                          .align(Alignment.BottomStart)
+                          .fillMaxWidth()
+                          .height(42.dp)
+                          .background(taskbarBg),
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Box(
+                          modifier = Modifier.size(46.dp, 42.dp).background(if (startOpen) Color(0xFF2B2B2B) else Color.Transparent).clickable {
+                              startOpen = !startOpen; actionOpen = false
+                          },
+                          contentAlignment = Alignment.Center
+                      ) {
+                          Icon(Icons.Default.GridView, "Start", tint = Color.White, modifier = Modifier.size(20.dp))
+                      }
+                      Row(
+                          modifier = Modifier.width(190.dp).height(34.dp).background(Color(0xFF2A2A2A)).border(1.dp, Color(0xFF3E3E3E)).padding(horizontal = 8.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(6.dp)
+                      ) {
+                          Icon(Icons.Default.Search, "Search", tint = Color(0xFFCCCCCC), modifier = Modifier.size(16.dp))
+                          BasicTextField(
+                              value = searchText,
+                              onValueChange = { searchText = it; startOpen = true },
+                              singleLine = true,
+                              textStyle = TextStyle(color = Color.White, fontSize = 12.sp),
+                              cursorBrush = SolidColor(Color.White),
+                              modifier = Modifier.weight(1f),
+                              decorationBox = { inner ->
+                                  if (searchText.isEmpty()) Text("Type here to search", color = Color(0xFF999999), fontSize = 12.sp)
+                                  inner()
+                              }
+                          )
+                      }
+                      Spacer(Modifier.width(6.dp))
+                      // Open window tabs
+                      windows.forEach { w ->
+                          Box(
+                              modifier = Modifier.height(42.dp).width(44.dp).background(if (!w.minimized) Color(0x33FFFFFF) else Color.Transparent).clickable {
+                                  zCounter += 1
+                                  windows = windows.map {
+                                      if (it.type == w.type) it.copy(minimized = !it.minimized, z = zCounter) else it
+                                  }
+                              },
+                              contentAlignment = Alignment.Center
+                          ) {
+                              Icon(w.type.icon, w.type.title, tint = Color.White, modifier = Modifier.size(20.dp))
+                              Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp).background(winBlue))
+                          }
+                      }
+                      Spacer(Modifier.weight(1f))
+                      Row(
+                          modifier = Modifier.padding(end = 8.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(10.dp)
+                      ) {
+                          Icon(Icons.Default.Wifi, "Wi-Fi", tint = Color.White, modifier = Modifier.size(16.dp))
+                          Text("$batteryPct%", color = Color.White, fontSize = 11.sp)
+                          Column(horizontalAlignment = Alignment.End) {
+                              Text(timeText, color = Color.White, fontSize = 11.sp)
+                              Text(dateText, color = Color(0xFFCCCCCC), fontSize = 10.sp)
+                          }
+                          Icon(Icons.Default.Notifications, "Action Center", tint = Color.White, modifier = Modifier.size(18.dp).clickable {
+                              actionOpen = !actionOpen; startOpen = false
+                          })
+                      }
+                      Box(
+                          modifier = Modifier.width(6.dp).fillMaxHeight().background(Color(0x33FFFFFF)).clickable {
+                              windows = windows.map { it.copy(minimized = true) }
+                          }
+                      )
+                  }
+              }
+          }
+
+          @Composable
+          fun DesktopIcon(label: String, icon: ImageVector, scale: Float, onClick: () -> Unit) {
+              Column(
+                  modifier = Modifier.width((76f * scale).dp).clickable(onClick = onClick).padding(4.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally
+              ) {
+                  Icon(icon, label, tint = Color.White, modifier = Modifier.size((28f * scale).dp))
+                  Spacer(Modifier.height(3.dp))
+                  Text(label, color = Color.White, fontSize = (11f * scale).sp, textAlign = TextAlign.Center, maxLines = 2)
+              }
+          }
+
+          @Composable
+          fun TileBox(label: String, icon: ImageVector, color: Color, onClick: () -> Unit) {
+              Column(
+                  modifier = Modifier.size(110.dp, 86.dp).background(color).clickable(onClick = onClick).padding(8.dp),
+                  verticalArrangement = Arrangement.SpaceBetween
+              ) {
+                  Icon(icon, label, tint = Color.White, modifier = Modifier.size(26.dp))
+                  Text(label, color = Color.White, fontSize = 12.sp)
+              }
+          }
+
+          @Composable
+          fun WinButton(label: String, onClick: () -> Unit) {
+              Box(
+                  modifier = Modifier.background(Color(0xFF333333)).border(1.dp, Color(0xFF555555)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp)
+              ) {
+                  Text(label, color = Color.White, fontSize = 11.sp)
+              }
+          }
+
+          @Composable
+          fun WinFrame(
+              state: WinState,
+              accent: Color,
+              borderCol: Color,
+              onFocus: () -> Unit,
+              onMove: (Float, Float) -> Unit,
+              onMinimize: () -> Unit,
+              onToggleMax: () -> Unit,
+              onClose: () -> Unit,
+              content: @Composable () -> Unit
+          ) {
+              val mod = if (state.maximized) {
+                  Modifier.fillMaxWidth().fillMaxHeight().padding(bottom = 42.dp)
+              } else {
+                  Modifier.offset { IntOffset(state.x.roundToInt(), state.y.roundToInt()) }.size(state.w.dp, state.h.dp)
+              }
+              Column(modifier = mod.background(Color(0xFF1E1E1E)).border(1.dp, borderCol).clickable(indication = null, interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }) { onFocus() }) {
+                  Row(
+                      modifier = Modifier
+                          .fillMaxWidth()
+                          .height(30.dp)
+                          .background(Color(0xFF252526))
+                          .pointerInput(state.type, state.maximized) {
+                              detectDragGestures { change, drag ->
+                                  change.consume(); onMove(drag.x, drag.y)
+                              }
+                          },
+                      verticalAlignment = Alignment.CenterVertically
+                  ) {
+                      Icon(state.type.icon, null, tint = accent, modifier = Modifier.padding(horizontal = 8.dp).size(15.dp))
+                      Text(state.type.title, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                      Box(Modifier.size(34.dp, 30.dp).clickable(onClick = onMinimize), contentAlignment = Alignment.Center) {
+                          Icon(Icons.Default.Remove, "Min", tint = Color.White, modifier = Modifier.size(14.dp))
+                      }
+                      Box(Modifier.size(34.dp, 30.dp).clickable(onClick = onToggleMax), contentAlignment = Alignment.Center) {
+                          Icon(Icons.Default.CropSquare, "Max", tint = Color.White, modifier = Modifier.size(12.dp))
+                      }
+                      Box(Modifier.size(34.dp, 30.dp).background(Color(0x00000000)).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
+                          Icon(Icons.Default.Close, "Close", tint = Color.White, modifier = Modifier.size(14.dp))
+                      }
+                  }
+                  Box(modifier = Modifier.fillMaxSize()) { content() }
+              }
+          }
+
+          @Composable
+          fun FileExplorerContent(dir: File, onNavigate: (File) -> Unit) {
+              val entries = remember(dir) {
+                  dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: emptyList()
+              }
+              Column(modifier = Modifier.fillMaxSize().background(Color(0xFF191919))) {
+                  Row(
+                      modifier = Modifier.fillMaxWidth().background(Color(0xFF252526)).padding(6.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                  ) {
+                      Icon(Icons.Default.ArrowBack, "Up", tint = Color.White, modifier = Modifier.size(18.dp).clickable {
+                          dir.parentFile?.let(onNavigate)
+                      })
+                      Text(dir.absolutePath, color = Color(0xFFDDDDDD), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  }
+                  LazyColumn(modifier = Modifier.fillMaxSize().padding(6.dp)) {
+                      items(entries) { f ->
+                          Row(
+                              modifier = Modifier.fillMaxWidth().clickable { if (f.isDirectory) onNavigate(f) }.padding(vertical = 4.dp, horizontal = 6.dp),
+                              verticalAlignment = Alignment.CenterVertically,
+                              horizontalArrangement = Arrangement.spacedBy(8.dp)
+                          ) {
+                              Icon(if (f.isDirectory) Icons.Default.Folder else Icons.Default.Description, null, tint = if (f.isDirectory) Color(0xFFE9C46A) else Color(0xFFAAAAAA), modifier = Modifier.size(16.dp))
+                              Text(f.name, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/FurryLauncher-v0.1.0-beta.apk
+
+      - name: Publish Beta Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-beta
+          name: FurryLauncher v0.1.0-beta
+          prerelease: true
+          generate_release_notes: false
+          files: dist/FurryLauncher-v0.1.0-beta.apk
+          body: |
+            FurryLauncher v0.1.0-beta
+
+            Added features:
+            - Windows 10 desktop UI (left-aligned taskbar, Start button, A–Z app list & tiles, Action Center, system tray).
+            - Built-in lightweight apps: File Explorer, Settings, and Notepad with — □ X window bars.
+            - Freeform window support for third-party Android apps (via Shizuku or Root).
+            - Task Manager integration with AndroidManager (taskbar right-click, Start Menu, and Ctrl+Shift+Esc).
+            - Desktop icon grid, wallpaper & display scaling options.
+
+            Minimum Requirements:
+            - Android 10 (API 29) or newer, 64-bit (arm64-v8a)
+            - 4 GB RAM, 5 GB free storage
+            - Rooted or Shizuku installed
+
+            Note:
+            First beta build. Some UI and windowing behaviors may still need tuning.
+
+            ---
+
+            Fitur yang ditambahkan:
+            - Tampilan desktop Windows 10 (taskbar rata kiri, tombol Start, daftar aplikasi A–Z & tiles, Action Center, system tray).
+            - Aplikasi bawaan ringan: File Explorer, Settings, dan Notepad dengan bar jendela — □ X.
+            - Dukungan jendela freeform untuk aplikasi Android pihak ketiga (via Shizuku atau Root).
+            - Integrasi Task Manager ke AndroidManager (klik kanan taskbar, Start Menu, dan Ctrl+Shift+Esc).
+            - Grid ikon desktop, ganti wallpaper, dan pengaturan skala/DPI layar.
+
+            Persyaratan Minimum:
+            - Android 10 (API 29) atau lebih baru, 64-bit (arm64-v8a)
+            - RAM 4 GB, ruang kosong 5 GB
+            - Sudah Root atau terpasang Shizuku
+
+            Catatan:
+            Build beta pertama. Beberapa tampilan dan perilaku jendela mungkin masih perlu penyesuaian.
